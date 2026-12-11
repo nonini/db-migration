@@ -24,4 +24,3 @@ Sample Directory Structure
 ├── README.md
 
 ```
-

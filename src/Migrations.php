@@ -5,48 +5,31 @@ namespace nonini\DbMigration;
 use DirectoryIterator;
 use Exception;
 use nonini\ZfDb\Adapter\Exception\AdapterException;
-use nonini\ZfDb\Adapter\Adapter as Db;
+use nonini\ZfDb\Adapter\Pdo\PdoAdapter as Db;
 use nonini\ZfDb\Adapter\Pdo\Mysql;
 use nonini\ZfDb\Adapter\Pdo\Pgsql;
 use InvalidArgumentException;
-use Zend_Db_Adapter_Pdo_Abstract as ZfDb;
-use Zend_Db_Adapter_Pdo_Mysql as ZfMysql;
-use Zend_Db_Adapter_Pdo_Pgsql as ZfPgsql;
+use RuntimeException;
 
 class Migrations
 {
-    const DB_TYPE_MYSQL = 'mysql';
+    public const DB_TYPE_MYSQL = 'mysql';
+    public const DB_TYPE_POSTGRESQL = 'pgsql';
 
-    const DB_TYPE_POSTGRESQL = 'pgsql';
-
-    /** @var Db */
-    protected $db;
-
+    protected Db $db;
     /** @var string mysql or pgsql */
-    protected $dbType;
+    protected string $dbType;
+    protected string $schemaDirectory;
+    protected string $tableName;
 
-    /** @var string */
-    protected $schemaDirectory;
-
-    /** @var string */
-    protected $tableName;
-
-    /**
-     * Migrations constructor.
-     *
-     * @param Db|ZfDb $db
-     * @param string $schemaDirectory
-     * @param string $tableName
-     */
-    public function __construct($db, $schemaDirectory, $tableName = 'schema_migration')
+    public function __construct(Db $db, string $schemaDirectory, string $tableName = 'schema_migration')
     {
-        if (! ($db instanceof Db || $db instanceof ZfDb)) {
-            throw new InvalidArgumentException('$db must be an valid Zend_Db PDO adapter');
-        }
         $this->db = $db;
-        if ($db instanceof Mysql || $db instanceof ZfMysql) {
+        $this->tableName = $tableName;
+        $this->schemaDirectory = $schemaDirectory;
+        if ($db instanceof Mysql) {
             $this->dbType = self::DB_TYPE_MYSQL;
-        } elseif ($db instanceof Pgsql || $db instanceof ZfPgsql) {
+        } elseif ($db instanceof Pgsql) {
             $this->dbType = self::DB_TYPE_POSTGRESQL;
         } else {
             throw new InvalidArgumentException(sprintf(
@@ -54,16 +37,14 @@ class Migrations
                 get_class($db)
             ));
         }
-        $this->tableName = (string) $tableName;
-        $this->schemaDirectory = (string) $schemaDirectory;
     }
 
     /**
      * Still unused
      *
-     * @throws AdapterException|\Zend_Db_Adapter_Exception
+     * @throws AdapterException
      */
-    protected function createMigrationsTable()
+    protected function createMigrationsTable(): void
     {
         if ($this->dbType === self::DB_TYPE_POSTGRESQL) {
             $create = /** @lang text */
@@ -89,10 +70,7 @@ SQL;
         $this->db->exec($create);
     }
 
-    /**
-     * @return int
-     */
-    public function getLastMigrationNumber()
+    public function getLastMigrationNumber(): int
     {
         try {
             $query = $this->db->select()->from(
@@ -106,10 +84,7 @@ SQL;
         }
     }
 
-    /**
-     * @return string
-     */
-    protected function getTableName()
+    protected function getTableName(): string
     {
         return $this->tableName;
     }
@@ -117,47 +92,32 @@ SQL;
     /**
      * @return bool
      */
-    public function hasAnyTable()
+    public function hasAnyTable(): bool
     {
         return count($this->db->listTables()) > 0;
     }
 
-    /**
-     * @return bool
-     */
-    public function hasTable($tableName)
+    public function hasTable(string $tableName): bool
     {
         return in_array($tableName, $this->db->listTables());
     }
 
-    /**
-     * @return bool
-     */
-    public function hasMigrationsTable()
+    public function hasMigrationsTable(): bool
     {
         return $this->hasTable($this->tableName);
     }
 
-    /**
-     * @return bool
-     */
-    public function hasSchema()
+    public function hasSchema(): bool
     {
         return $this->listPendingMigrations() !== [0];
     }
 
-    /**
-     * @return bool
-     */
-    public function hasPendingMigrations()
+    public function hasPendingMigrations(): bool
     {
         return $this->countPendingMigrations() > 0;
     }
 
-    /**
-     * @return int
-     */
-    public function countPendingMigrations()
+    public function countPendingMigrations(): int
     {
         return count($this->listPendingMigrations());
     }
@@ -165,7 +125,7 @@ SQL;
     /**
      * @return Migration[]
      */
-    public function getPendingMigrations()
+    public function getPendingMigrations(): array
     {
         $migrations = array();
         foreach ($this->listPendingMigrations() as $version) {
@@ -178,10 +138,7 @@ SQL;
         return $migrations;
     }
 
-    /**
-     * @return $this
-     */
-    public function applyPendingMigrations()
+    public function applyPendingMigrations(): self
     {
         foreach ($this->getPendingMigrations() as $migration) {
             $migration->apply($this->db);
@@ -193,20 +150,20 @@ SQL;
     /**
      * @return int[]
      */
-    public function listPendingMigrations()
+    public function listPendingMigrations(): array
     {
         $lastMigration = $this->getLastMigrationNumber();
         if ($lastMigration === 0) {
             return [0];
         }
 
-        return $this->listMigrationsAfter($this->getLastMigrationNumber());
+        return $this->listMigrationsAfter($lastMigration);
     }
 
     /**
      * @return int[]
      */
-    public function listAllMigrations()
+    public function listAllMigrations(): array
     {
         $dir = $this->getMigrationsDirectory();
         $versions = [];
@@ -231,11 +188,7 @@ SQL;
         return $versions;
     }
 
-    /**
-     * @param $version
-     * @return false|string
-     */
-    public function loadMigrationFile($version)
+    public function loadMigrationFile(int $version): string
     {
         if ($version === 0) {
             $filename = $this->getFullSchemaFile();
@@ -247,14 +200,18 @@ SQL;
             );
         }
 
-        return file_get_contents($filename);
+        $content = file_get_contents($filename);
+        if ($content === false) {
+            throw new RuntimeException("Failed to load migration $version from $filename");
+        }
+
+        return $content;
     }
 
     /**
-     * @param $version
      * @return int[]
      */
-    protected function listMigrationsAfter($version)
+    protected function listMigrationsAfter(int $version): array
     {
         $filtered = [];
         foreach ($this->listAllMigrations() as $available) {
@@ -266,11 +223,7 @@ SQL;
         return $filtered;
     }
 
-    /**
-     * @param ?string $subDirectory
-     * @return string
-     */
-    public function getSchemaDirectory($subDirectory = null)
+    public function getSchemaDirectory(?string $subDirectory = null): string
     {
         if ($subDirectory === null) {
             return $this->schemaDirectory;
@@ -279,21 +232,13 @@ SQL;
         }
     }
 
-    /**
-     * @return string
-     */
-    public function getMigrationsDirectory()
+    public function getMigrationsDirectory(): string
     {
         return $this->getSchemaDirectory($this->dbType . '-migrations');
     }
 
-    /**
-     * @return string
-     */
-    protected function getFullSchemaFile()
+    protected function getFullSchemaFile(): string
     {
-        return $this->getSchemaDirectory(
-            $this->dbType. '.sql'
-        );
+        return $this->getSchemaDirectory($this->dbType . '.sql');
     }
 }
